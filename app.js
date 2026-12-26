@@ -101,12 +101,13 @@
 
   // ---------- выбор текста дня ----------
   const textById = id => TEXTS.find(t => t.id === id) || (window.DZIK_CUSTOM || []).find(t => t.id === id);
-  function candidates(level, day) {
-    const read = new Set(doneDaily().map(s => s.text_id));
+  function candidates(level, day, skip = []) {
+    const read = new Set(doneDaily().map(s => s.text_id).concat(skip));
     let pool = TEXTS.filter(t => t.level === level && !read.has(t.id));
     // сначала непрочитанные своего уровня, потом непрочитанные соседних, и только потом — по второму разу
     if (pool.length < 2) pool = pool.concat(TEXTS.filter(t => Math.abs(t.level - level) === 1 && !read.has(t.id)));
-    if (pool.length < 2) pool = pool.concat(TEXTS.filter(t => t.level === level && !pool.includes(t)));
+    if (pool.length < 2) pool = pool.concat(TEXTS.filter(t => t.level === level && !pool.includes(t) && !skip.includes(t.id)));
+    if (!pool.length) pool = TEXTS.filter(t => t.level === level);
     const rnd = seeded(studentEmail + day); const arr = pool.slice().sort(() => rnd() - .5);
     const out = [arr[0]]; const other = arr.find(t => t.topic !== arr[0].topic) || arr[1]; if (other) out.push(other);
     return out;
@@ -271,10 +272,10 @@
 
   // выбор текста дня
   function pick() {
-    const lvl = cur.level || levelNow(); const opts = candidates(lvl, cur.day);
+    const lvl = cur.level || levelNow(); const opts = candidates(lvl, cur.day, cur.state.skip);
     say("Którą historię dziś czytamy?", "Wybierz jedną. Druga poczeka na później.");
     render(`<section class="card">${stepsBar("pick")}<h2>Poziom ${lvl}</h2><div class="choices">${opts.map(t => `<button class="choice" data-id="${t.id}"><span class="t">${esc(t.title)}</span><span class="m">${words(t.body).length} słów · ${esc(t.topic)}</span></button>`).join("")}</div></section>`, true);
-    stage.querySelectorAll(".choice").forEach(b => b.addEventListener("click", () => { B.sfx.tap(); cur.text_id = b.dataset.id; cur.level = lvl; setStep(next("pick")); }));
+    stage.querySelectorAll(".choice").forEach(b => b.addEventListener("click", () => { B.sfx.tap(); cur.text_id = b.dataset.id; cur.level = lvl; setStep(cur.state.schulte ? "read" : next("pick")); }));
   }
 
   // модуль 1: Шульте
@@ -313,8 +314,10 @@
     say("Naciśnij Start i przeczytaj uważnie, w swoim tempie.", "Potem schowam tekst i zadam pytania, więc zapamiętuj.");
     render(`<section class="card">${stepsBar("read")}<div class="text-head"><h2>${esc(t.title)}</h2><span class="muted small">${n} słów · poziom ${t.level}</span></div>
       <div class="reading blur" id="rd">${esc(t.body)}</div>
-      <div class="btns"><button class="go" id="startBtn">Start</button><button class="go warm" id="doneBtn" hidden>Przeczytałam</button><span id="tm" hidden></span></div></section>`, true);
-    $("startBtn").addEventListener("click", () => { $("rd").classList.remove("blur"); $("startBtn").hidden = true; $("doneBtn").hidden = false; t0 = performance.now(); running = true;
+      <div class="btns"><button class="go" id="startBtn">Start</button><button class="go warm" id="doneBtn" hidden>Przeczytałam</button><span class="muted small" id="waitNote" hidden>Przycisk „Przeczytałam” pojawi się za chwilę.</span><span id="tm" hidden></span></div></section>`, true);
+    $("startBtn").addEventListener("click", () => { $("rd").classList.remove("blur"); $("startBtn").hidden = true; $("waitNote").hidden = false; t0 = performance.now(); running = true;
+      // кнопка появляется не раньше, чем текст можно прочесть на пороге «слишком быстро» (решение родителя 26.12.2026)
+      readTimer = setTimeout(() => { if ($("doneBtn")) { $("waitNote").hidden = true; $("doneBtn").hidden = false; } }, Math.ceil(n / (settings.fast_wpm || 400) * 60 + 1) * 1000);
       readWatch = { t0: Date.now(), limit: Math.max(60, 2.2 * n / (avgWpm() || 60) * 60) * 1000, fired: false }; say("Czytam razem z tobą. Kiedy skończysz, naciśnij „Przeczytałam”.", "Nie spiesz się: liczy się to, co zapamiętasz."); });
     $("doneBtn").addEventListener("click", () => {
       acc += performance.now() - t0; running = false; clearInterval(readTimer);
@@ -361,7 +364,24 @@
   function quizDone() {
     const q = cur.state.quiz; const pts = q.answers.reduce((a, x) => a + (x.ok ? (x.peek ? .5 : 1) : 0), 0);
     q.pct = Math.round(pts / q.answers.length * 100);
+    if (skipped()) return warning();
     setStep(next("quiz"));
+  }
+  // Предупреждение (решение родителя 26.12.2026): похоже, что текст не прочитан. Нужны оба признака сразу —
+  // чтение быстрее 250 слов в минуту и не больше трёх верных ответов из пяти.
+  const skipped = () => !isFree() && cur.state.read && cur.state.read.wpm > 250 && cur.state.quiz.pct <= 60;
+  function warning() {
+    const r = cur.state.read, q = cur.state.quiz, ok = q.answers.filter(a => a.ok).length;
+    const note = choice => (cur.state.warns || []).concat({ text: cur.text_id, sec: r.sec, wpm: r.wpm, pct: q.pct, choice });
+    pig.play("suspicious"); say("Hm… Wygląda na to, że oszukujesz.", "Porozmawiaj o tym z tatą albo zrób lekcję od nowa.");
+    render(`<section class="card res"><h2>Co robimy?</h2>
+      <p>Historia ma ${words(text().body).length} słów, a czytanie trwało ${r.sec} s. Dobre odpowiedzi: ${ok} z ${q.answers.length}.</p>
+      <div class="btns"><button class="go" id="againBtn">Zrobię lekcję od nowa</button><button class="ghost" id="dadBtn">Porozmawiam z tatą</button></div>
+      <p class="muted small">Od nowa będzie z inną historią, bo odpowiedzi do tej już znasz.</p><p class="saved"></p></section>`, true);
+    $("againBtn").addEventListener("click", () => {
+      const s = cur.state; cur.state = { schulte: s.schulte, warns: note("again"), skip: (s.skip || []).concat(cur.text_id) }; cur.text_id = null; setStep("pick");
+    });
+    $("dadBtn").addEventListener("click", () => setStep(next("quiz"), { warns: note("dad") }));
   }
 
   // модуль 3а: чтение с ведущей подсветкой

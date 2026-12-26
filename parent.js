@@ -78,7 +78,7 @@
     const last = D.slice(-20).reverse();
     $("recent").innerHTML = `<tr><th>Дата</th><th>Текст</th><th class="n">Ур.</th><th class="n">Поним.</th><th class="n">Знаки</th><th class="n">Порядок</th><th class="n">Сл/мин</th><th class="n">★</th></tr>` +
       (last.length ? last.map((s, i) => { const t = TEXTS.find(x => x.id === s.text_id); const o = s.state && s.state.order;
-        return `<tr class="open" data-i="${i}"><td>${ddmm(s.day)}</td><td class="wrap">${t ? esc(t.title) : s.text_id}</td><td class="n">${s.level || ""}</td><td class="n">${s.comp ?? "–"}%</td><td class="n">${s.punct ?? "–"}%</td><td class="n">${o ? (o.firstOk ? "✓" : o.right + "/" + o.total) : "–"}</td><td class="n">${s.wpm || "–"}${s.too_fast ? " !" : ""}</td><td class="n">${s.stars ?? "–"}</td></tr>`; }).join("")
+        return `<tr class="open" data-i="${i}"><td>${ddmm(s.day)}</td><td class="wrap">${t ? esc(t.title) : s.text_id}${(s.state && s.state.warns || []).length ? ' <span class="pill warn">похоже, не читала</span>' : ""}</td><td class="n">${s.level || ""}</td><td class="n">${s.comp ?? "–"}%</td><td class="n">${s.punct ?? "–"}%</td><td class="n">${o ? (o.firstOk ? "✓" : o.right + "/" + o.total) : "–"}</td><td class="n">${s.wpm || "–"}${s.too_fast ? " !" : ""}</td><td class="n">${s.stars ?? "–"}</td></tr>`; }).join("")
         : `<tr><td colspan="8" class="muted">Пока нет сессий.</td></tr>`);
     $("recent").querySelectorAll("tr.open").forEach(tr => tr.addEventListener("click", () => {
       const s = last[+tr.dataset.i]; const t = TEXTS.find(x => x.id === s.text_id); const nx = tr.nextElementSibling;
@@ -87,7 +87,8 @@
       const q = ans.map(a => { const Q = t && t.questions[a.i]; if (!Q) return ""; return `<div>${a.ok ? "✓" : "✕"} <b>${esc(Q.q)}</b> <span class="muted">(${TYPE_RU[a.type] || a.type}${a.peek ? ", с подсказкой" : ""})</span>${a.ok ? "" : ` · выбрано: «${esc(Q.a[a.chosen] || "")}», верно: «${esc(Q.a[0])}»`}</div>`; }).join("");
       const m = s.state && s.state.marks; const c = s.state && s.state.comma; const f = s.state && s.state.flash; const sch = s.state && s.state.schulte; const r = s.state && s.state.read;
       const extra = [m ? `Знаки: ${m.ok} из ${m.total}${m.wrong && m.wrong.length ? " (ошибки: " + m.wrong.join(", ") + ")" : ""}` : "", c ? `Запятая и смысл: ${c.ok} из ${c.total || c.done.length}` : "", f ? `Błysk słów: ${f.ok} из ${f.total}` : "", sch ? `Шульте: ${sch.sec} с, ошибок ${sch.errors}` : "", r ? `Чтение: ${r.sec} с${r.reread ? ", перечитывала" : ""}${r.tooFast ? ", помечено «слишком быстро»" : ""}` : ""].filter(Boolean).join(" · ");
-      tr.insertAdjacentHTML("afterend", `<tr class="detail"><td colspan="8">${q || "<span class='muted'>Без вопросов.</span>"}<div class="muted small" style="margin-top:6px">${extra}</div></td></tr>`);
+      const warns = (s.state && s.state.warns || []).map(w => { const x = TEXTS.find(y => y.id === w.text); return `<div style="margin-top:6px"><b>Предупреждение:</b> «${esc(x ? x.title : w.text || "")}» — чтение ${w.sec} с, верных ответов ${w.pct}%. Выбрано: ${w.choice === "dad" ? "поговорить с папой" : "пройти урок заново"}.</div>`; }).join("");
+      tr.insertAdjacentHTML("afterend", `<tr class="detail"><td colspan="8">${q || "<span class='muted'>Без вопросов.</span>"}<div class="muted small" style="margin-top:6px">${extra}</div>${warns}</td></tr>`);
     }));
   }
 
@@ -95,7 +96,7 @@
     $("sLevel").value = settings.level_override || ""; $("sFast").value = settings.fast_wpm || ""; $("sLead").value = settings.lead_wpm || 90;
     $("sFlash").checked = settings.flash_on !== false; $("sSound").checked = settings.sound_on !== false;
     $("levelHint").textContent = "Автоматически: +1 после 3 сессий подряд с пониманием ≥ 80%, −1 после 2 подряд < 50%. Ручной выбор задаёт точку отсчёта.";
-    $("fastHint").textContent = "Выше этого порога Bączek спросит, всё ли прочитано, а результат пометится. Пусто: первую неделю только замеряем.";
+    $("fastHint").textContent = "Кнопка «Przeczytałam» появляется не раньше, чем историю можно прочесть с такой скоростью: чем меньше число, тем дольше ждать. Пусто — 400 (от 11 до 47 секунд, смотря по длине истории).";
     $("saveBtn").addEventListener("click", async () => {
       const row = { email: studentEmail, level_override: $("sLevel").value ? +$("sLevel").value : null, level_override_at: $("sLevel").value && String($("sLevel").value) !== String(settings.level_override || "") ? new Date().toISOString() : (settings.level_override_at || null),
         fast_wpm: $("sFast").value ? +$("sFast").value : null, lead_wpm: +$("sLead").value || 90, flash_on: $("sFlash").checked, sound_on: $("sSound").checked, updated_at: new Date().toISOString() };
