@@ -104,8 +104,9 @@
   function candidates(level, day) {
     const read = new Set(doneDaily().map(s => s.text_id));
     let pool = TEXTS.filter(t => t.level === level && !read.has(t.id));
-    if (!pool.length) pool = TEXTS.filter(t => t.level === level);
+    // сначала непрочитанные своего уровня, потом непрочитанные соседних, и только потом — по второму разу
     if (pool.length < 2) pool = pool.concat(TEXTS.filter(t => Math.abs(t.level - level) === 1 && !read.has(t.id)));
+    if (pool.length < 2) pool = pool.concat(TEXTS.filter(t => t.level === level && !pool.includes(t)));
     const rnd = seeded(studentEmail + day); const arr = pool.slice().sort(() => rnd() - .5);
     const out = [arr[0]]; const other = arr.find(t => t.topic !== arr[0].topic) || arr[1]; if (other) out.push(other);
     return out;
@@ -325,7 +326,7 @@
         stage.querySelector(".btns").innerHTML = `<button class="ghost" id="yes">Tak, wszystko</button><button class="go" id="again">Przeczytam jeszcze raz</button>`;
         $("yes").addEventListener("click", () => setStep(next("read"), { read: { sec, wpm, tooFast: true, asked: true } }));
         $("again").addEventListener("click", () => { $("rd").classList.remove("blur"); stage.querySelector(".btns").innerHTML = `<button class="go warm" id="doneBtn2">Przeczytałam</button>`; t0 = performance.now(); running = true;
-          $("doneBtn2").addEventListener("click", () => { acc += performance.now() - t0; const sec2 = Math.round(acc / 1000); setStep(next("read"), { read: { sec: sec2, wpm: Math.round(n / (sec2 / 60)), tooFast: true, reread: true, asked: true } }); }); });
+          $("doneBtn2").addEventListener("click", () => { acc += performance.now() - t0; const sec2 = Math.max(1, Math.round(acc / 1000)); setStep(next("read"), { read: { sec: sec2, wpm: Math.round(n / (sec2 / 60)), tooFast: true, reread: true, asked: true } }); }); });
         return;
       }
       pig.play("smile"); setStep(next("read"), { read: { sec, wpm, tooFast: !!(thr && wpm > thr), asked: !!r.asked } });
@@ -526,10 +527,22 @@
     const total = .5 * comp + .2 * punct + .2 * ord + .1 * speed;
     return { comp, punct, ord, speed, stars: Math.round(total / 10), wpm: r.wpm || 0, tooFast: !!r.tooFast };
   }
+  // База не принимает скорость больше 2000 слов в минуту: «Przeczytałam» через секунду давало 12 000, и весь итог дня не сохранялся.
+  const capWpm = w => w == null || !isFinite(w) ? null : Math.min(2000, w);
+  function close(sc) {
+    cur.done = true; cur.stars = sc.stars; cur.comp = sc.comp; cur.punct = sc.punct; cur.ord = sc.ord; cur.wpm = capWpm(sc.wpm); cur.too_fast = sc.tooFast;
+    cur.seconds = (cur.state.read && cur.state.read.sec) || 0; cur.state.score = sc; cur.step = "done";
+  }
+  // Занятия, пройденные до итога, но не засчитанные из-за этой ошибки, засчитываем при входе — с теми же звёздами, что были на экране.
+  async function healLost() {
+    if (role !== "student") return;
+    for (const s of daily().filter(s => !s.done && s.step === "done" && s.state && s.state.quiz && s.state.order)) { cur = s; close(score()); if (await db.save(s) !== "ok") s.done = false; }
+    cur = null;
+  }
   async function finish() {
     const t = text(); const sc = score(); const wasDone = cur.done;
     const before = stats();
-    if (!wasDone) { cur.done = true; cur.stars = sc.stars; cur.comp = sc.comp; cur.punct = sc.punct; cur.ord = sc.ord; cur.wpm = sc.wpm; cur.too_fast = sc.tooFast; cur.seconds = (cur.state.read && cur.state.read.sec) || 0; cur.state.score = sc; cur.step = "done"; await db.save(cur); }
+    if (!wasDone) { close(sc); await db.save(cur); }
     const after = stats(); const newAcc = B.OUTFITS.filter(o => !o.test(before) && o.test(after));
     const fact = FACTS[(doneDaily().length + t.id.length) % FACTS.length];
     const r = sc.stars >= 8 ? "proud" : sc.stars >= 5 ? "happy" : "smile";
@@ -582,7 +595,7 @@
   }
   async function finishFree() {
     const s = cur.state; if (s.module === "read" && !s.quiz) { return setStep("quiz"); }
-    cur.done = true; cur.comp = s.quiz ? s.quiz.pct : null; cur.wpm = s.read ? s.read.wpm : null; cur.too_fast = !!(s.read && s.read.tooFast);
+    cur.done = true; cur.comp = s.quiz ? s.quiz.pct : null; cur.wpm = s.read ? capWpm(s.read.wpm) : null; cur.too_fast = !!(s.read && s.read.tooFast);
     cur.punct = s.marks ? pct(s.marks.ok, s.marks.total) : (s.comma ? pct(s.comma.ok, s.comma.total || 1) : null); cur.ord = s.order ? s.order.score : null; cur.seconds = s.read ? s.read.sec : null;
     await db.save(cur); cur = dailyBackup; pig.play("happy", "free"); shownStep = null; say(pickLine(MORE.freeDone) || "Dodatkowe ćwiczenie zrobione.", "Wracamy do domu."); speak();
     render(`<section class="card res"><h2>Gotowe!</h2><p class="muted">Brawo za dodatkową pracę.</p><div class="btns"><button class="go" id="homeBtn">Do domu</button><button class="ghost" id="againBtn">Jeszcze jedno ćwiczenie</button></div><p class="saved"></p></section>`);
@@ -636,7 +649,7 @@
     if (!user) return gate("Cześć! Zaloguj się, żeby trenować.", "Wejście tylko dla rodziny.");
     if (!role) return gate("Hm, nie znam tego konta.", "Ta strona jest tylko dla rodziny. Poproś rodzica o dostęp.");
     if (!studentEmail) return gate("Nie znalazłem ucznia.", "Rodzic: dodaj ucznia w ustawieniach.");
-    await db.loadAll();
+    await db.loadAll(); await healLost();
     cur = todays().find(s => !s.done) || todays().slice(-1)[0] || null;
     home();
   }
